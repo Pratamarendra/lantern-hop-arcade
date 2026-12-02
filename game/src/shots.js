@@ -1,67 +1,101 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays
-// the real rules forward from a fresh world for a fixed number of
-// steps, steered by a simple autopilot (jump when a puddle is close
-// ahead, or when a star is just above), so the frame is what a short
-// game really looks like and the same seed always gives the same
-// frame. The play scene's pilot looks far ahead and keeps all its
-// lives; the end scene's looks only a moment ahead, so it is caught
-// out once the puddles speed up, as a hurried player is.
-import { FIELD, STEP } from './config.js';
-import { EVENT_OVER, KIND_PUDDLE, KIND_STAR } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Lantern Hop — deterministic screenshot modes.
+// Open the game with ?shot=start, ?shot=play or ?shot=end (plus
+// &seed=<number>) and it freezes on a composed frame of that state:
+// the title screen, a run mid-flight, or the game-over screen with a
+// final score. The same seed always builds the same frame, so the four
+// screenshots in shots.json are reproducible renders of this code.
 
-const START_SECONDS = 6;
-const PLAY_SECONDS = 20;
-const END_LIMIT_SECONDS = 600;
-const SAMPLE = 1 / 30;
+import { CONFIG } from './config.js';
+import { makeRng, range } from './random.js';
+import { World } from './world.js';
 
-/** Jump when the nearest puddle will reach the lantern in under this many seconds. */
-const HORIZON_PLAY = 0.85;
-const HORIZON_END = 0.45;
-
-/** Steer one step: 1 means jump this step, 0 means stay on the ground. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  const front = player.x + player.width;
-  let nearestPuddle = Infinity;
-  let nearestStar = Infinity;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (!item.active) continue;
-    const gap = item.x - front;
-    if (gap < 0) continue;
-    if (item.kind === KIND_PUDDLE) {
-      const time = gap / item.speed;
-      if (time < nearestPuddle) nearestPuddle = time;
-    }
-    if (item.kind === KIND_STAR && gap < nearestStar) nearestStar = gap;
-  }
-  const onGround = player.y >= FIELD.groundY - player.height;
-  // Jump early for a close puddle; a later one can wait for the arc.
-  if (nearestPuddle < horizon && onGround) return 1;
-  // Second jump in the air: stay up while the puddle slides under.
-  if (!onGround && player.jumps < 2 && player.vy > 200 && nearestPuddle < 0.45) return 1;
-  if (nearestStar < 90 && onGround && nearestPuddle > 1.4) return 1;
-  return 0;
+// The query of this page, or null when it asks for no screenshot mode.
+export function getShotQuery() {
+  if (typeof window === 'undefined' || !window.location) return null;
+  const params = new URLSearchParams(window.location.search);
+  const shot = params.get('shot');
+  if (shot !== 'start' && shot !== 'play' && shot !== 'end') return null;
+  const seed = Number(params.get('seed') || '1') || 1;
+  return { mode: shot, seed };
 }
 
-/**
- * Set `world` to the named scene (start, play or end; any other name
- * is start) and return the screen to draw over it and the best score
- * to show.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
+// Put a few decorative things on the street for the title screen.
+function decorate(world, rng) {
+  world.puddles.push({ x: 640, w: 130 });
+  world.puddles.push({ x: 1020, w: 90 });
+  for (let i = 0; i < 3; i++) {
+    world.stars.push({
+      x: 560 + i * 56,
+      y: 470 - Math.sin((i / 2) * Math.PI) * 40,
+      baseY: 470 - Math.sin((i / 2) * Math.PI) * 40,
+      phase: range(rng, 0, Math.PI * 2),
+      r: 17,
+    });
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    const jumps = autopilot(world.state, horizon);
-    if (world.step(STEP, jumps, false) & EVENT_OVER) break;
+  world.fireflies.push({ x: 880, y: 300, phase: 1.2 });
+}
+
+// Build the frozen world for one screenshot mode. The returned state
+// is the game state the renderer should draw; the world never ticks
+// in shot mode, so the frame is identical on every capture.
+export function buildShotWorld(mode, seed) {
+  const rng = makeRng(seed);
+  const world = new World(rng);
+
+  if (mode === 'start') {
+    decorate(world, rng);
+    return { state: 'menu', world, time: 1.6 };
   }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+
+  if (mode === 'play') {
+    // Mid-run, wave 3: the lantern is mid-jump over a puddle, a star
+    // arc hangs above the next one, a firefly glows to the right.
+    // A different seed shifts the arc and the firefly, so ?seed=7
+    // gives the second play screenshot its own composition.
+    world.elapsed = 37.2;
+    world.wave = 3;
+    world.score = 340;
+    world.combo = 3;
+    world.comboTimer = 2.0;
+    world.bestCombo = 3;
+    world.starsCaught = 12;
+    world.lives = 3;
+    world.player.y = CONFIG.groundY - CONFIG.playerRadius - 118;
+    world.player.vy = -320;
+    world.player.onGround = false;
+    world.player.jumpsUsed = 1;
+    world.player.tilt = -0.14;
+    world.puddles.push({ x: 430, w: 150 });
+    world.puddles.push({ x: 860, w: 110 });
+    world.puddles.push({ x: 1180, w: 170 });
+    const arcY = range(rng, 428, 472);
+    for (let i = 0; i < 4; i++) {
+      world.stars.push({
+        x: 640 + i * 54,
+        y: arcY - Math.sin((i / 3) * Math.PI) * 52,
+        baseY: arcY - Math.sin((i / 3) * Math.PI) * 52,
+        phase: range(rng, 0, Math.PI * 2),
+        r: 17,
+      });
+    }
+    world.stars.push({ x: 1010, y: 380, baseY: 380, phase: 0.7, r: 17 });
+    world.fireflies.push({ x: 1120, y: range(rng, 240, 300), phase: 2.1 });
+    return { state: 'playing', world, time: 2.4 };
+  }
+
+  // mode === 'end': the run ended on wave 5 with a final score.
+  world.elapsed = 74.0;
+  world.wave = 5;
+  world.score = 1250;
+  world.combo = 1;
+  world.comboTimer = 0;
+  world.bestCombo = 4;
+  world.starsCaught = 41;
+  world.lives = 0;
+  world.over = true;
+  world.puddles.push({ x: 520, w: 160 });
+  world.puddles.push({ x: 980, w: 120 });
+  world.stars.push({ x: 700, y: 420, baseY: 420, phase: 1.1, r: 17 });
+  world.stars.push({ x: 756, y: 396, baseY: 396, phase: 2.2, r: 17 });
+  return { state: 'gameover', world, time: 3.1 };
 }

@@ -1,52 +1,118 @@
-// Keyboard and pointer input. Jump, start and pause are one-shot
-// presses, queued as bit flags and taken once by the loop, so a press
-// between two frames is never lost and never counted twice. The
-// lantern needs every jump press (it can jump twice in the air), so
-// jump presses are counted, not just flagged.
+// Lantern Hop — keyboard and mouse input.
+// The game reads edges, not held keys: every press lands in a small queue
+// the loop consumes once, so a jump fires in the same frame it was asked
+// for and never fires twice. Space, ArrowUp and a click (or tap) all jump;
+// P pauses, R restarts instantly, M mutes.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+export class Input {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.jumpQueue = 0;
+    this.pauseQueue = 0;
+    this.restartQueue = 0;
+    this.anyQueue = 0;
+    this.muteQueue = 0;
+    this.held = new Set();
+    this.onKeyDown = this.onKeyDown.bind(this);
+    this.onKeyUp = this.onKeyUp.bind(this);
+    this.onPointer = this.onPointer.bind(this);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    canvas.addEventListener('mousedown', this.onPointer);
+    canvas.addEventListener('touchstart', this.onPointer, { passive: true });
+  }
 
-const JUMP = new Set(['Space', 'ArrowUp', 'KeyW']);
-const CONFIRM = new Set(['Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
+  onKeyDown(event) {
+    // Space and the arrow keys would scroll the page; the game owns them.
+    if (event.code === 'Space' || event.code === 'ArrowUp' || event.code === 'ArrowDown') {
+      event.preventDefault();
+    }
+    if (event.repeat) return;
+    this.held.add(event.code);
+    if (event.code === 'Space' || event.code === 'ArrowUp' || event.code === 'KeyW') {
+      // A jump press is also "anything": it starts the game from the
+      // menu and restarts it from the end screens. P, R and M are not:
+      // pressing M to mute must not start a run by accident.
+      this.jumpQueue++;
+      this.anyQueue++;
+    } else if (event.code === 'KeyP' || event.code === 'Escape') {
+      this.pauseQueue++;
+    } else if (event.code === 'KeyR') {
+      this.restartQueue++;
+    } else if (event.code === 'KeyM') {
+      this.muteQueue++;
+    }
+  }
 
-export function createInput(target) {
-  let actions = 0;
-  let jumps = 0;
+  onKeyUp(event) {
+    this.held.delete(event.code);
+  }
 
-  window.addEventListener('keydown', (event) => {
-    if (JUMP.has(event.code)) {
-      if (!event.repeat) {
-        jumps += 1;
-        actions |= ACTION_CONFIRM;
-      }
-    } else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
+  onPointer(event) {
     event.preventDefault();
-  });
-  // A click or tap is a jump too, so the game plays with the mouse alone.
-  // It also confirms (starts) the game from the title screen.
-  target.addEventListener('pointerdown', () => {
-    jumps += 1;
-    actions |= ACTION_CONFIRM;
-  });
+    this.jumpQueue++;
+    this.anyQueue++;
+  }
 
-  return {
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
-    /** How many jump presses happened since the last call. */
-    takeJumps() {
-      const taken = jumps;
-      jumps = 0;
-      return taken;
-    },
-  };
+  // A click is also a jump, so a mouse-only player can play the whole
+  // game without touching the keyboard.
+  get pointerJumps() {
+    return true;
+  }
+
+  // One queued jump, if any. Calling this eats the press.
+  consumeJump() {
+    if (this.jumpQueue > 0) {
+      this.jumpQueue--;
+      return true;
+    }
+    return false;
+  }
+
+  // One queued pause toggle, if any.
+  consumePause() {
+    if (this.pauseQueue > 0) {
+      this.pauseQueue--;
+      return true;
+    }
+    return false;
+  }
+
+  // One queued instant restart, if any.
+  consumeRestart() {
+    if (this.restartQueue > 0) {
+      this.restartQueue--;
+      return true;
+    }
+    return false;
+  }
+
+  // Any key or click at all: for "press anything to start" screens.
+  consumeAny() {
+    if (this.anyQueue > 0) {
+      this.anyQueue = 0;
+      this.jumpQueue = 0;
+      return true;
+    }
+    return false;
+  }
+
+  // One queued mute toggle, if any.
+  consumeMute() {
+    if (this.muteQueue > 0) {
+      this.muteQueue--;
+      return true;
+    }
+    return false;
+  }
+
+  // Drop every queued press, e.g. right after a state change, so a stale
+  // jump from the menu cannot fire on the first frame of a run.
+  clearQueues() {
+    this.jumpQueue = 0;
+    this.pauseQueue = 0;
+    this.restartQueue = 0;
+    this.anyQueue = 0;
+    this.muteQueue = 0;
+  }
 }

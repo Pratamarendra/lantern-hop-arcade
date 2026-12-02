@@ -1,94 +1,105 @@
-// Lantern Hop — tuning numbers and colours in one place.
-// A small paper-lantern spirit hops a rainy Seoul street at night,
-// jumping rain puddles and catching stars until dawn.
-// The playfield is a fixed 1280x720 logical area; the renderer scales
-// it to the window, so no rule below depends on the screen size.
+// Lantern Hop — configuration.
+// Every tunable number of the game lives here, so the loop, the world and
+// the renderer all agree on one set of rules. Change a value here and the
+// whole game follows: speeds, waves, scoring and the look of the night.
 
-export const FIELD = { width: 1280, height: 720, groundY: 620 };
+export const CONFIG = {
+  // Logical canvas size. The page scales this to the window; the game
+  // always thinks in these pixels.
+  width: 1280,
+  height: 720,
 
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
-export const STEP = 1 / 60;
+  // The street: the lantern runs along this line.
+  groundY: 618,
 
-/** The lantern: its feet sit on the ground when it is not jumping.
- *  Two jumps per airtime: the second one is slightly weaker. */
-export const LANTERN = {
-  x: 180,
-  width: 56,
-  height: 64,
+  // Player physics (pixels and seconds).
   gravity: 2500,
-  jumpSpeed: 1080,
-  doubleJumpSpeed: 960,
-  maxJumps: 2,
-  invulnerable: 2.5,
+  jumpVelocity: -980,
+  doubleJumpVelocity: -880,
+  playerX: 230,
+  playerRadius: 34,
+
+  // World scroll: the street moves left under the lantern.
+  baseSpeed: 300,
+  speedPerWave: 36,
+
+  // Structure of a run: 8 waves of 15 seconds, dawn at 120 seconds.
+  waveDuration: 15,
+  totalWaves: 8,
+  gameDuration: 120,
+
+  // Lives and forgiveness.
+  maxLives: 3,
+  invincibleSeconds: 1.6,
+
+  // Scoring: a star is worth 10 times the combo, a firefly a flat 50.
+  starScore: 10,
+  fireflyScore: 50,
+  comboWindow: 2.5,
+  maxCombo: 5,
+
+  // Puddles: the thing to jump over.
+  puddleMinWidth: 70,
+  puddleMaxWidth: 170,
+  puddleMinGap: 340,
+  puddleMaxGap: 620,
+
+  // Stars fly in little arcs of three to five.
+  starArcMin: 3,
+  starArcMax: 5,
+
+  // A golden firefly shows up roughly once every 9 seconds.
+  fireflyEverySeconds: 9,
+
+  // Cosmetic rain: how many drops fall on screen at once.
+  rainDrops: 130,
+
+  // Stars bob gently while they float, so the eye can find them.
+  starBobPixels: 6,
+  starBobSpeed: 2.4,
 };
 
-export const LIVES = 3;
+// One wave's character: how fast the street scrolls, how close the
+// puddles pack together, and how often stars appear. Later waves are
+// faster, denser and richer, so the risk (and the score) climbs.
+export function waveParams(wave) {
+  const w = Math.max(1, Math.min(CONFIG.totalWaves, wave));
+  return {
+    wave: w,
+    speed: CONFIG.baseSpeed + (w - 1) * CONFIG.speedPerWave,
+    puddleGapMin: Math.max(230, CONFIG.puddleMinGap - (w - 1) * 26),
+    puddleGapMax: Math.max(330, CONFIG.puddleMaxGap - (w - 1) * 34),
+    starEverySeconds: Math.max(0.9, 2.1 - (w - 1) * 0.14),
+    fireflyChance: 0.5 + (w - 1) * 0.05,
+  };
+}
 
-/** Rain puddles: the hazard. They slide in from the right on the ground. */
-export const PUDDLE = {
-  minWidth: 46,
-  maxWidth: 100,
-  height: 20,
-  speed: 230,
-  speedPerLevel: 26,
-  interval: 1.9,
-  intervalScale: 0.93,
-  minInterval: 0.8,
+// The palette of a rainy Seoul night: deep blue darks, wet asphalt,
+// neon pink and teal signs, and the lantern's warm amber glow.
+export const COLORS = {
+  skyTop: '#0a0e24',
+  skyMid: '#131a3a',
+  skyLow: '#1d2547',
+  moon: '#f5ecd7',
+  buildingFar: '#141a33',
+  buildingNear: '#0d1126',
+  windowLit: '#ffd166',
+  neonPink: '#ff5d8f',
+  neonTeal: '#2de1c2',
+  neonOrange: '#ff9f43',
+  street: '#10142a',
+  streetWet: '#1a2044',
+  curb: '#232a52',
+  puddle: '#0a1030',
+  puddleRim: '#4d6fd1',
+  lanternBody: '#ffb347',
+  lanternCore: '#ffe9a8',
+  lanternRim: '#e07b2e',
+  star: '#ffd94d',
+  starCore: '#fff3b0',
+  firefly: '#ffe066',
+  text: '#f4f1e6',
+  textDim: '#9aa5c8',
+  danger: '#ff5d5d',
+  dawn: '#ffb347',
 };
-
-/** Stars: the points. Caught mid-air; each one in a row without a hit pays more. */
-export const STAR = {
-  size: 26,
-  points: 10,
-  comboStep: 5,
-  comboMax: 50,
-  interval: 0.9,
-  intervalJitter: 0.7,
-};
-
-/** Fireflies: rare, golden, worth a flat bonus and a free breather. */
-export const FIREFLY = {
-  size: 30,
-  points: 50,
-  interval: 24,
-};
-
-/** A level lasts this many seconds; reaching the end of the last level wins the game. */
-export const LEVEL = { seconds: 15, max: 8 };
-
-/** Distance score: metres per second at level 1, growing with the level. */
-export const DISTANCE = { metresPerSecond: 12, perLevel: 1.5 };
-
-/** How many moving things can exist at once; the pool is allocated once, at boot. */
-export const POOL_SIZE = 48;
-
-/** Rain streaks drawn in the background, recycled forever. */
-export const RAIN_COUNT = 90;
-
-export const PALETTE = {
-  backdrop: '#0b1026',
-  skyTop: '#141a3a',
-  skyBottom: '#2a1a4a',
-  ground: '#0a0e24',
-  groundLine: '#3a4a8a',
-  moon: '#ffe9a8',
-  building: '#1a2140',
-  buildingLit: '#ffd27a',
-  lantern: '#ffb347',
-  lanternDeep: '#c41c83',
-  lanternFace: '#191419',
-  puddle: '#4db8ff',
-  puddleLight: '#7fd4ff',
-  star: '#ffe066',
-  firefly: '#ffd700',
-  rain: 'rgba(170,200,255,0.35)',
-  panel: '#1c2340',
-  text: '#f4ead8',
-  muted: '#9aa3c7',
-  danger: '#ff5a5a',
-};
-
-export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
-/** Where the best score is kept between visits (this browser only). */
-export const BEST_KEY = 'lantern-hop.best';

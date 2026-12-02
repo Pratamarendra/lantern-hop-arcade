@@ -1,257 +1,488 @@
-// Drawing only: the world's state and the current screen in, pixels
-// out. The 1280x720 playfield is scaled to fit the window and
-// centred, the margin filled with the backdrop colour. A rainy Seoul
-// street at night: a moon, dark buildings with lit windows, wet
-// pavement, a glowing paper lantern, blue puddles, gold stars.
-// Flat shapes and canvas text for the HUD and the panels.
-import { FIELD, FONT, LIVES, PALETTE } from './config.js';
-import { KIND_FIREFLY, KIND_STAR } from './world.js';
+// Lantern Hop — everything the eye sees, drawn on one canvas.
+// The night street is painted in layers: sky and moon, two rows of
+// buildings with lit windows and neon signs, the wet street with its
+// reflections, then the rain, the puddles, the stars, the fireflies and
+// the lantern itself. The HUD and the menu / pause / game-over screens
+// are drawn on top. Nothing here loads a file: every sprite is code.
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
-export const SCREEN_WIN = 'win';
+import { COLORS, CONFIG } from './config.js';
+import { makeRng, range } from './random.js';
 
-/** The panel's width; its height grows with its lines. */
-const PANEL = { width: 640, top: 150, line: 34, bottom: 76 };
-const LIFE_SIZE = 22;
-const LIFE_GAP = 8;
-
-function cachedLabel(prefix) {
-  let value = -1;
-  let text = '';
-  return function label(next) {
-    if (next !== value) {
-      value = next;
-      text = prefix + next;
-    }
-    return text;
-  };
-}
-
-export function createRenderer(canvas) {
-  const context = canvas.getContext('2d');
-  const view = { scale: 1, x: 0, y: 0 };
-  const scoreLabel = cachedLabel('SCORE ');
-  const levelLabel = cachedLabel('LEVEL ');
-  const finalLabel = cachedLabel('SCORE ');
-  const bestLabel = cachedLabel('BEST ');
-  const distanceLabel = cachedLabel('');
-
-  function resize() {
-    const ratio = window.devicePixelRatio || 1;
-    const width = Math.round(window.innerWidth * ratio);
-    const height = Math.round(window.innerHeight * ratio);
-    canvas.width = width;
-    canvas.height = height;
-    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
-    view.x = (width - FIELD.width * view.scale) / 2;
-    view.y = (height - FIELD.height * view.scale) / 2;
-  }
-
-  const fonts = new Map();
-  function text(value, x, y, size, color, align) {
-    if (!fonts.has(size)) fonts.set(size, `${size}px ${FONT}`);
-    context.font = fonts.get(size);
-    context.fillStyle = color;
-    context.textAlign = align;
-    context.fillText(value, x, y);
-  }
-
-  function drawSky() {
-    const gradient = context.createLinearGradient(0, 0, 0, FIELD.height);
-    gradient.addColorStop(0, PALETTE.skyTop);
-    gradient.addColorStop(1, PALETTE.skyBottom);
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    // Moon, half-hidden by cloud.
-    context.fillStyle = PALETTE.moon;
-    context.beginPath();
-    context.arc(1120, 90, 38, 0, Math.PI * 2);
-    context.fill();
-    context.fillStyle = PALETTE.skyTop;
-    context.beginPath();
-    context.arc(1134, 80, 32, 0, Math.PI * 2);
-    context.fill();
-    // Dark buildings with a few lit windows, far behind the street.
-    context.fillStyle = PALETTE.building;
-    const blocks = [40, 210, 420, 640, 880, 1060];
-    const heights = [300, 380, 260, 420, 320, 360];
-    for (let index = 0; index < blocks.length; index += 1) {
-      context.fillRect(blocks[index], FIELD.groundY - heights[index], 150, heights[index]);
-    }
-    context.fillStyle = PALETTE.buildingLit;
-    for (let index = 0; index < 26; index += 1) {
-      const bx = blocks[index % blocks.length] + 18 + ((index * 47) % 110);
-      const by = FIELD.groundY - heights[index % blocks.length] + 24 + ((index * 31) % 200);
-      context.fillRect(bx, by, 12, 16);
-    }
-  }
-
-  function drawRain(state) {
-    context.strokeStyle = PALETTE.rain;
-    context.lineWidth = 1;
-    context.beginPath();
-    for (const drop of state.rain) {
-      context.moveTo(drop.x, drop.y);
-      context.lineTo(drop.x - 4, drop.y + 12);
-    }
-    context.stroke();
-  }
-
-  function drawLantern(player) {
-    // Blink while invulnerable after a hit: hidden on every other tenth of a second.
-    // The blink is time-based, so it stays in sync with the fixed-step loop.
-    if (player.invulnerable !== 0 && Math.floor(player.invulnerable * 10) % 2 === 0) return;
-    const cx = player.x + player.width / 2;
-    const cy = player.y + player.height / 2;
-    context.save();
-    context.translate(cx, cy);
-    // Warm glow.
-    context.fillStyle = 'rgba(255,179,71,0.28)';
-    context.beginPath();
-    context.arc(0, 0, 52, 0, Math.PI * 2);
-    context.fill();
-    // Paper body.
-    context.fillStyle = PALETTE.lantern;
-    context.beginPath();
-    context.ellipse(0, 0, 24, 30, 0, 0, Math.PI * 2);
-    context.fill();
-    // Magenta caps, top and bottom.
-    context.fillStyle = PALETTE.lanternDeep;
-    context.fillRect(-24, -34, 48, 9);
-    context.fillRect(-24, 25, 48, 9);
-    // Face.
-    context.fillStyle = PALETTE.lanternFace;
-    context.fillRect(-9, -8, 18, 16);
-    context.fillStyle = '#ffffff';
-    context.fillRect(-6, -5, 4, 4);
-    context.fillRect(3, -5, 4, 4);
-    // Little string on top.
-    context.strokeStyle = PALETTE.lantern;
-    context.lineWidth = 3;
-    context.beginPath();
-    context.moveTo(0, -34);
-    context.quadraticCurveTo(14, -44, 0, -52);
-    context.stroke();
-    context.restore();
-  }
-
-  function drawField(state) {
-    drawSky();
-    drawRain(state);
-    // Wet pavement.
-    context.fillStyle = PALETTE.ground;
-    context.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
-    context.fillStyle = PALETTE.groundLine;
-    context.fillRect(0, FIELD.groundY, FIELD.width, 4);
-    // Moonlight reflection on the wet ground.
-    context.fillStyle = 'rgba(255,233,168,0.10)';
-    context.fillRect(1060, FIELD.groundY + 4, 120, FIELD.height - FIELD.groundY - 4);
-
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active) continue;
-      if (item.kind === KIND_STAR) {
-        context.fillStyle = PALETTE.star;
-        context.font = '30px sans-serif';
-        context.textAlign = 'center';
-        context.fillText('✦', item.x + item.width / 2, item.y + item.height);
-      } else if (item.kind === KIND_FIREFLY) {
-        context.fillStyle = 'rgba(255,215,0,0.35)';
-        context.beginPath();
-        context.arc(item.x + item.width / 2, item.y + item.height / 2, 26, 0, Math.PI * 2);
-        context.fill();
-        context.fillStyle = PALETTE.firefly;
-        context.beginPath();
-        context.arc(item.x + item.width / 2, item.y + item.height / 2, 10, 0, Math.PI * 2);
-        context.fill();
-      } else {
-        context.fillStyle = PALETTE.puddle;
-        context.beginPath();
-        context.ellipse(item.x + item.width / 2, FIELD.groundY, item.width, item.height * 0.4, 0, Math.PI, 0);
-        context.fill();
-        context.fillStyle = PALETTE.puddleLight;
-        context.beginPath();
-        context.ellipse(item.x + item.width / 2, FIELD.groundY - 4, item.width * 0.35, 7, 0, Math.PI, 0);
-        context.fill();
+// The skyline is fixed: one seeded shuffle, so the street looks the
+// same every run and every screenshot.
+const skylineRng = makeRng(20261202);
+function makeRow(count, minW, maxW, minH, maxH) {
+  const row = [];
+  let x = -40;
+  for (let i = 0; i < count; i++) {
+    const w = range(skylineRng, minW, maxW);
+    const h = range(skylineRng, minH, maxH);
+    const windows = [];
+    const cols = Math.floor(w / 26);
+    const rows = Math.floor(h / 34);
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows; r++) {
+        if (skylineRng() < 0.42) windows.push({ dx: 8 + c * 26, dy: 10 + r * 34 });
       }
     }
-    drawLantern(state.player);
+    row.push({ x, w, h, windows, neon: skylineRng() < 0.4 });
+    x += w + range(skylineRng, 6, 26);
+  }
+  return row;
+}
+const FAR_ROW = makeRow(14, 60, 130, 90, 260);
+const NEAR_ROW = makeRow(11, 80, 170, 150, 380);
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawStarPath(ctx, x, y, r, rot) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const radius = i % 2 === 0 ? r : r * 0.45;
+    const angle = rot + (i * Math.PI) / 5 - Math.PI / 2;
+    const px = x + Math.cos(angle) * radius;
+    const py = y + Math.sin(angle) * radius;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+// A small lantern icon, used for the lives counter and the menu.
+export function drawLanternIcon(ctx, x, y, r, lit) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (lit) {
+    ctx.shadowColor = COLORS.lanternBody;
+    ctx.shadowBlur = r * 0.9;
+  }
+  const body = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.1, 0, 0, r);
+  body.addColorStop(0, lit ? COLORS.lanternCore : '#3a3f5e');
+  body.addColorStop(1, lit ? COLORS.lanternBody : '#232742');
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, r * 0.82, r, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = lit ? COLORS.lanternRim : '#171a2e';
+  ctx.lineWidth = Math.max(1.5, r * 0.12);
+  ctx.beginPath();
+  ctx.ellipse(0, 0, r * 0.82, r, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.5, -r * 0.95);
+  ctx.lineTo(r * 0.5, -r * 0.95);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBackground(ctx, time) {
+  const { width, height, groundY } = CONFIG;
+  // Sky: a deep blue gradient, darker at the top.
+  const sky = ctx.createLinearGradient(0, 0, 0, groundY);
+  sky.addColorStop(0, COLORS.skyTop);
+  sky.addColorStop(0.55, COLORS.skyMid);
+  sky.addColorStop(1, COLORS.skyLow);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, width, groundY + 2);
+
+  // Moon, hazy behind thin cloud light.
+  ctx.save();
+  ctx.shadowColor = COLORS.moon;
+  ctx.shadowBlur = 42;
+  ctx.fillStyle = COLORS.moon;
+  ctx.beginPath();
+  ctx.arc(width - 170, 108, 42, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = 'rgba(200, 210, 240, 0.16)';
+  ctx.beginPath();
+  ctx.arc(width - 188, 96, 12, 0, Math.PI * 2);
+  ctx.arc(width - 152, 122, 9, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Stars in the sky, twinkling slowly.
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+  for (let i = 0; i < 46; i++) {
+    const sx = (i * 269) % width;
+    const sy = (i * 137) % 210 + 12;
+    const tw = 0.35 + 0.3 * Math.sin(time * 1.4 + i * 1.7);
+    ctx.globalAlpha = tw;
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+  ctx.globalAlpha = 1;
+
+  // Far buildings, then near ones, each with lit windows.
+  for (const [row, color, baseY] of [
+    [FAR_ROW, COLORS.buildingFar, groundY],
+    [NEAR_ROW, COLORS.buildingNear, groundY],
+  ]) {
+    for (const b of row) {
+      ctx.fillStyle = color;
+      ctx.fillRect(b.x, baseY - b.h, b.w, b.h);
+      ctx.fillStyle = COLORS.windowLit;
+      for (const win of b.windows) {
+        ctx.globalAlpha = 0.75;
+        ctx.fillRect(b.x + win.dx, baseY - b.h + win.dy, 12, 16);
+      }
+      ctx.globalAlpha = 1;
+      if (b.neon) {
+        const neon = (b.x * 7) % 3 === 0 ? COLORS.neonPink : (b.x * 7) % 3 === 1 ? COLORS.neonTeal : COLORS.neonOrange;
+        ctx.save();
+        ctx.shadowColor = neon;
+        ctx.shadowBlur = 16;
+        ctx.fillStyle = neon;
+        ctx.fillRect(b.x + b.w - 14, baseY - b.h + 18, 6, Math.min(64, b.h - 30));
+        ctx.restore();
+      }
+    }
   }
 
-  function drawHud(state) {
-    context.textBaseline = 'top';
-    text(levelLabel(state.level), 24, 18, 28, PALETTE.text, 'left');
-    text(scoreLabel(state.score), FIELD.width / 2, 18, 30, PALETTE.text, 'center');
-    text(distanceLabel(`${Math.floor(state.distance)}m  ✦ ${state.stars}`), FIELD.width / 2, 54, 20, PALETTE.muted, 'center');
-    const firstLife = FIELD.width - 24 - LIVES * (LIFE_SIZE + LIFE_GAP) + LIFE_GAP;
-    text('LIVES', firstLife - 12, 18, 28, PALETTE.text, 'right');
-    for (let life = 0; life < LIVES; life += 1) {
-      context.fillStyle = life < state.lives ? PALETTE.lantern : PALETTE.ground;
-      context.beginPath();
-      context.ellipse(firstLife + life * (LIFE_SIZE + LIFE_GAP) + LIFE_SIZE / 2, 34, LIFE_SIZE / 2, LIFE_SIZE / 2 + 3, 0, 0, Math.PI * 2);
-      context.fill();
-    }
-    if (state.combo > 1) {
-      text(`COMBO x${state.combo}`, FIELD.width - 24, 56, 22, PALETTE.star, 'right');
-    }
+  // The street: wet asphalt with a lighter kerb, and the moon's
+  // reflection smeared across it.
+  const street = ctx.createLinearGradient(0, groundY, 0, height);
+  street.addColorStop(0, COLORS.streetWet);
+  street.addColorStop(1, COLORS.street);
+  ctx.fillStyle = street;
+  ctx.fillRect(0, groundY, width, height - groundY);
+  ctx.fillStyle = COLORS.curb;
+  ctx.fillRect(0, groundY, width, 6);
+  ctx.save();
+  ctx.globalAlpha = 0.1;
+  ctx.fillStyle = COLORS.moon;
+  ctx.beginPath();
+  ctx.ellipse(width - 170, groundY + 42, 120, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  // Lane dashes scrolling with the world are drawn by the caller through
+  // the world's distance; here a static centre line keeps the street
+  // readable even on the menu.
+  ctx.fillStyle = 'rgba(220, 225, 255, 0.16)';
+  for (let x = 20; x < width; x += 90) {
+    ctx.fillRect(x, groundY + 52, 44, 4);
   }
+}
 
-  function drawPanel(title, lines, prompt) {
-    const height = PANEL.top + lines.length * PANEL.line + PANEL.bottom;
-    const x = (FIELD.width - PANEL.width) / 2;
-    const y = (FIELD.height - height) / 2;
-    context.fillStyle = PALETTE.panel;
-    context.fillRect(x, y, PANEL.width, height);
-    context.textBaseline = 'alphabetic';
-    text(title, FIELD.width / 2, y + 78, 48, PALETTE.text, 'center');
-    for (let index = 0; index < lines.length; index += 1) {
-      text(lines[index], FIELD.width / 2, y + PANEL.top + index * PANEL.line, 22, PALETTE.muted, 'center');
-    }
-    text(prompt, FIELD.width / 2, y + height - 40, 24, PALETTE.star, 'center');
+function drawRain(ctx, rain) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(180, 200, 255, 0.42)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  for (const drop of rain) {
+    ctx.moveTo(drop.x, drop.y);
+    ctx.lineTo(drop.x + drop.drift * 0.03, drop.y + drop.len);
   }
+  ctx.stroke();
+  ctx.restore();
+}
 
-  const TITLE_LINES = [
-    'A little lantern hops home through the rain.',
-    'Jump the puddles. Catch the stars. Mind the combo.',
-    'SPACE / ↑ / click to jump — twice in the air.',
-    'P to pause.  Survive 8 levels until dawn to win.',
-    '',
-  ];
-  const PAUSED_LINES = ['The rain will wait for you.'];
-  const OVER_LINES = ['', '', ''];
-  const WIN_LINES = ['', '', ''];
-
-  /** Paint one frame: the field, then the HUD or a panel for the screen the game is on. */
-  function draw(state, screen, best) {
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = PALETTE.backdrop;
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    drawField(state);
-    if (screen === SCREEN_TITLE) {
-      TITLE_LINES[4] = bestLabel(best);
-      drawPanel('🏮 LANTERN HOP', TITLE_LINES, 'Press Space or click to start');
-      return;
-    }
-    drawHud(state);
-    if (screen === SCREEN_PAUSED) drawPanel('Paused', PAUSED_LINES, 'Press P to resume');
-    else if (screen === SCREEN_OVER) {
-      OVER_LINES[0] = finalLabel(state.score);
-      OVER_LINES[1] = bestLabel(best);
-      OVER_LINES[2] = state.deathReason;
-      drawPanel('Game over', OVER_LINES, 'Press Space or click to play again');
-    } else if (screen === SCREEN_WIN) {
-      WIN_LINES[0] = finalLabel(state.score);
-      WIN_LINES[1] = bestLabel(best);
-      WIN_LINES[2] = 'Dawn breaks — the lantern made it home!';
-      drawPanel('☀ You win!', WIN_LINES, 'Press Space or click to play again');
-    }
+function drawPuddles(ctx, puddles, time) {
+  for (const puddle of puddles) {
+    const cx = puddle.x + puddle.w / 2;
+    const cy = CONFIG.groundY + 16;
+    ctx.save();
+    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, puddle.w / 2);
+    grad.addColorStop(0, '#23356e');
+    grad.addColorStop(1, COLORS.puddle);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, puddle.w / 2, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = COLORS.puddleRim;
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.8;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, puddle.w / 2, 13, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    // Ripples: two rings breathing in and out.
+    ctx.globalAlpha = 0.5;
+    const ripple = (time * 0.9 + puddle.x * 0.01) % 1;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, (puddle.w / 2) * (0.35 + ripple * 0.6), 4 + ripple * 8, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
+}
 
-  resize();
-  window.addEventListener('resize', resize);
-  return { draw };
+function drawStars(ctx, stars, time) {
+  for (const star of stars) {
+    const bob = Math.sin(time * CONFIG.starBobSpeed + star.phase) * CONFIG.starBobPixels;
+    const y = star.baseY + bob;
+    ctx.save();
+    ctx.shadowColor = COLORS.star;
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = COLORS.star;
+    drawStarPath(ctx, star.x, y, star.r, time * 0.6 + star.phase);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = COLORS.starCore;
+    drawStarPath(ctx, star.x, y, star.r * 0.55, time * 0.6 + star.phase);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawFireflies(ctx, fireflies, time) {
+  for (const fly of fireflies) {
+    const pulse = 0.6 + 0.4 * Math.sin(time * 5 + fly.phase);
+    const y = fly.y + Math.sin(time * 2 + fly.phase) * 10;
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    ctx.shadowColor = COLORS.firefly;
+    ctx.shadowBlur = 22;
+    ctx.fillStyle = COLORS.firefly;
+    ctx.beginPath();
+    ctx.arc(fly.x, y, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fffbe0';
+    ctx.beginPath();
+    ctx.arc(fly.x, y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawPlayer(ctx, world, time) {
+  const p = world.player;
+  const r = CONFIG.playerRadius;
+  // After a splash the lantern blinks while it is invincible.
+  if (world.isInvincible() && Math.floor(time * 12) % 2 === 0) return;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(p.tilt);
+  // The glow that makes the lantern the warmest thing on the street.
+  const glow = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 2.6);
+  glow.addColorStop(0, 'rgba(255, 179, 71, 0.5)');
+  glow.addColorStop(1, 'rgba(255, 179, 71, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 2.6, 0, Math.PI * 2);
+  ctx.fill();
+  // Paper body with ribs, a cap, a hanging ring and a tassel.
+  ctx.shadowColor = COLORS.lanternBody;
+  ctx.shadowBlur = 26;
+  const body = ctx.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.1, 0, 0, r * 1.05);
+  body.addColorStop(0, COLORS.lanternCore);
+  body.addColorStop(0.7, COLORS.lanternBody);
+  body.addColorStop(1, COLORS.lanternRim);
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, r * 0.84, r, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(224, 123, 46, 0.55)';
+  ctx.lineWidth = 2;
+  for (const off of [-0.45, 0, 0.45]) {
+    ctx.beginPath();
+    ctx.ellipse(off * r, 0, r * 0.18, r * 0.94, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // The little face: two eyes and a smile, always looking ahead.
+  ctx.fillStyle = '#5b3410';
+  ctx.beginPath();
+  ctx.arc(-r * 0.3, -r * 0.12, r * 0.09, 0, Math.PI * 2);
+  ctx.arc(r * 0.28, -r * 0.12, r * 0.09, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#5b3410';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(0, r * 0.08, r * 0.3, Math.PI * 0.15, Math.PI * 0.85);
+  ctx.stroke();
+  // Cap and ring on top, tassel swaying below.
+  ctx.fillStyle = '#8a4b1d';
+  roundRect(ctx, -r * 0.42, -r * 1.08, r * 0.84, r * 0.22, 4);
+  ctx.fill();
+  ctx.strokeStyle = '#c98a3f';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(0, -r * 1.22, r * 0.16, Math.PI, 0);
+  ctx.stroke();
+  const sway = Math.sin(time * 6) * r * 0.12;
+  ctx.strokeStyle = '#e07b2e';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, r * 0.98);
+  ctx.lineTo(sway, r * 1.42);
+  ctx.stroke();
+  ctx.fillStyle = COLORS.lanternRim;
+  ctx.beginPath();
+  ctx.arc(sway, r * 1.48, r * 0.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function formatClock(seconds) {
+  const s = Math.max(0, Math.ceil(seconds));
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return `${m}:${String(rest).padStart(2, '0')}`;
+}
+
+function drawHUD(ctx, world) {
+  const { width } = CONFIG;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  // Score, big and centred at the top: the first thing the eye finds.
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = COLORS.text;
+  ctx.font = '800 44px system-ui, sans-serif';
+  ctx.fillText(`SKOR ${world.score.toLocaleString('en-US')}`, width / 2, 16);
+  ctx.shadowBlur = 0;
+  // Under it, the countdown to dawn.
+  ctx.fillStyle = COLORS.textDim;
+  ctx.font = '600 17px system-ui, sans-serif';
+  ctx.fillText(`FAJAR ${formatClock(world.secondsToDawn())}`, width / 2, 66);
+  // Combo, when the streak is hot.
+  if (world.combo > 1) {
+    ctx.fillStyle = COLORS.star;
+    ctx.font = '800 22px system-ui, sans-serif';
+    ctx.fillText(`COMBO x${world.combo}`, width / 2, 92);
+  }
+  // Lives, top-left, as little lanterns.
+  ctx.textAlign = 'left';
+  ctx.fillStyle = COLORS.textDim;
+  ctx.font = '700 15px system-ui, sans-serif';
+  ctx.fillText('NYAWA', 24, 22);
+  for (let i = 0; i < CONFIG.maxLives; i++) {
+    drawLanternIcon(ctx, 40 + i * 36, 58, 13, i < world.lives);
+  }
+  // Wave and the dawn bar, top-right.
+  ctx.textAlign = 'right';
+  ctx.fillStyle = COLORS.text;
+  ctx.font = '800 24px system-ui, sans-serif';
+  ctx.fillText(`WAVE ${world.wave}/${CONFIG.totalWaves}`, width - 24, 20);
+  const barW = 190;
+  const barX = width - 24 - barW;
+  const barY = 56;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+  roundRect(ctx, barX, barY, barW, 9, 4);
+  ctx.fill();
+  ctx.fillStyle = COLORS.dawn;
+  roundRect(ctx, barX, barY, barW * world.dawnProgress(), 9, 4);
+  ctx.fill();
+  ctx.fillStyle = COLORS.textDim;
+  ctx.font = '600 13px system-ui, sans-serif';
+  ctx.fillText('MENUJU FAJAR', width - 24, 72);
+  ctx.restore();
+}
+
+function dim(ctx) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(5, 8, 20, 0.62)';
+  ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+  ctx.restore();
+}
+
+function panel(ctx, title, lines, accent) {
+  const { width, height } = CONFIG;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = accent || COLORS.text;
+  ctx.font = '900 64px system-ui, sans-serif';
+  ctx.fillText(title, width / 2, height / 2 - 110);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = COLORS.text;
+  ctx.font = '500 22px system-ui, sans-serif';
+  lines.forEach((line, i) => {
+    ctx.fillText(line, width / 2, height / 2 - 44 + i * 34);
+  });
+  ctx.restore();
+}
+
+export function drawMenu(ctx, world, time) {
+  drawBackground(ctx, time);
+  drawPuddles(ctx, world.puddles, time);
+  drawStars(ctx, world.stars, time);
+  drawFireflies(ctx, world.fireflies, time);
+  drawRain(ctx, world.rain);
+  drawPlayer(ctx, world, time);
+  dim(ctx);
+  const { width, height } = CONFIG;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = COLORS.lanternBody;
+  ctx.shadowBlur = 34;
+  ctx.fillStyle = COLORS.lanternCore;
+  ctx.font = '900 92px system-ui, sans-serif';
+  ctx.fillText('LANTERN HOP', width / 2, height / 2 - 130);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = COLORS.text;
+  ctx.font = '500 24px system-ui, sans-serif';
+  ctx.fillText('Lompat di jalan hujan Seoul — tangkap bintang, hindari genangan.', width / 2, height / 2 - 62);
+  ctx.fillText('Bertahanlah sampai fajar: 120 detik, 8 wave, 3 nyawa.', width / 2, height / 2 - 28);
+  ctx.fillStyle = COLORS.textDim;
+  ctx.font = '600 20px system-ui, sans-serif';
+  ctx.fillText('SPASI / KLIK — lompat (2x untuk lompat ganda)      P — jeda      R — mulai lagi', width / 2, height / 2 + 34);
+  const blink = 0.78 + 0.22 * Math.sin(time * 3.2);
+  ctx.globalAlpha = blink;
+  ctx.fillStyle = COLORS.star;
+  ctx.font = '800 26px system-ui, sans-serif';
+  ctx.fillText('TEKAN SPASI / KLIK UNTUK MULAI', width / 2, height / 2 + 96);
+  ctx.restore();
+}
+
+export function drawPause(ctx) {
+  dim(ctx);
+  panel(ctx, 'JEDA', ['Istirahat sebentar — hujannya tetap turun.', 'P / KLIK — lanjut main      R — mulai dari awal'], COLORS.text);
+}
+
+export function drawGameOver(ctx, world) {
+  dim(ctx);
+  panel(ctx, 'GAME OVER', [
+    `SKOR AKHIR  ${world.score.toLocaleString('en-US')}`,
+    `Wave ${world.wave}  •  ${world.starsCaught} bintang  •  Combo terbaik x${world.bestCombo}`,
+    'R / SPASI / KLIK — main lagi',
+  ], COLORS.danger);
+}
+
+export function drawWin(ctx, world) {
+  dim(ctx);
+  panel(ctx, 'FAJAR TIBA!', [
+    'Kamu bertahan semalaman sampai pagi.',
+    `SKOR AKHIR  ${world.score.toLocaleString('en-US')}  •  ${world.starsCaught} bintang`,
+    'R / SPASI / KLIK — main lagi',
+  ], COLORS.dawn);
+}
+
+// One frame: background, entities, player, HUD, then the overlay for
+// the current state. `time` is seconds; screenshot modes pass a fixed
+// time so the frame is identical every time it is taken.
+export function drawGame(ctx, world, state, time) {
+  drawBackground(ctx, time);
+  drawPuddles(ctx, world.puddles, time);
+  drawStars(ctx, world.stars, time);
+  drawFireflies(ctx, world.fireflies, time);
+  drawRain(ctx, world.rain);
+  drawPlayer(ctx, world, time);
+  drawHUD(ctx, world);
+  if (world.flash > 0) {
+    ctx.save();
+    ctx.fillStyle = `rgba(255, 70, 70, ${Math.min(0.28, world.flash)})`;
+    ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+    ctx.restore();
+  }
+  if (state === 'menu') {
+    // The menu paints its own scene; this frame is only a fallback.
+  } else if (state === 'paused') {
+    drawPause(ctx);
+  } else if (state === 'gameover') {
+    drawGameOver(ctx, world);
+  } else if (state === 'win') {
+    drawWin(ctx, world);
+  }
 }

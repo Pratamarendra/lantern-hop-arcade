@@ -1,185 +1,123 @@
-// Boot and the one loop: input is read every frame, the world
-// advances in fixed 1/60 s steps (several in a slow frame, none in a
-// fast one), and the renderer paints what is there. The game moves
-// between five screens: title, play, paused, game over and win.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with
-// &seed=N) stages that scene instead of running the loop, paints it
-// twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
-import { createRandom } from './random.js';
-import {
-  EVENT_FIREFLY,
-  EVENT_HIT,
-  EVENT_LEVEL,
-  EVENT_OVER,
-  EVENT_STAR,
-  EVENT_WIN,
-  createWorld,
-} from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import {
-  SCREEN_OVER,
-  SCREEN_PAUSED,
-  SCREEN_PLAY,
-  SCREEN_TITLE,
-  SCREEN_WIN,
-  createRenderer,
-} from './render.js';
-import {
-  playFirefly,
-  playHit,
-  playJump,
-  playLevel,
-  playStar,
-  playWin,
-  unlockSound,
-} from './sound.js';
-import { stageShot } from './shots.js';
+// Lantern Hop — the entry point: the loop and the state machine.
+// States: menu -> playing <-> paused -> gameover / win, with R (or a
+// click on the end screens) restarting instantly into a fresh run.
+// Screenshot modes (?shot=...) freeze the world and paint one composed
+// frame instead of running the loop.
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
+import { CONFIG } from './config.js';
+import { Input } from './input.js';
+import { freshSeed, makeRng } from './random.js';
+import { drawGame, drawMenu } from './render.js';
+import { buildShotWorld, getShotQuery } from './shots.js';
+import { SoundFX } from './sound.js';
+import { World } from './world.js';
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+export function boot() {
+  const canvas = document.getElementById('game');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+  // Keep the canvas 16:9 and as large as the window allows, letterboxed
+  // on any other shape. The drawing buffer stays 1280x720.
+  function fit() {
+    const scale = Math.min(window.innerWidth / CONFIG.width, window.innerHeight / CONFIG.height);
+    canvas.style.width = `${Math.floor(CONFIG.width * scale)}px`;
+    canvas.style.height = `${Math.floor(CONFIG.height * scale)}px`;
   }
-}
+  window.addEventListener('resize', fit);
+  fit();
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
-}
-
-function runShot(name) {
-  const scene = stageShot(name, world);
-  // The lantern blinks while invulnerable after a hit; a screenshot
-  // taken on a blink frame would hide it, so clear that here.
-  // (The staged scenes never hit, but keep the frame deterministic.)
-  world.state.player.invulnerable = 0;
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    unlockSound();
-    announce(`Playing. ${LIVES} lives. Jump the puddles, catch the stars.`);
-  }
-
-  function finishGame(won) {
-    screen = won ? SCREEN_WIN : SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    if (won) {
-      playWin();
-      announce(`You win! Score ${world.state.score}. Best ${best}.`);
-    } else {
-      announce(`Game over. ${world.state.deathReason} Score ${world.state.score}. Best ${best}.`);
-    }
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER || screen === SCREEN_WIN)) {
-      startGame();
-    } else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
-      return;
-    }
-    const jumps = input.takeJumps();
-    if (jumps > 0 && world.onGround()) playJump();
-    const events = world.step(STEP, jumps, false);
-    if (events & EVENT_WIN) finishGame(true);
-    else if (events & EVENT_OVER) finishGame(false);
-    else {
-      if (events & EVENT_HIT) {
-        playHit();
-        announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
-      }
-      if (events & EVENT_STAR) playStar(world.state.combo);
-      if (events & EVENT_FIREFLY) playFirefly();
-      if (events & EVENT_LEVEL) {
-        playLevel();
-        announce(`Level ${world.state.level}. Faster now.`);
-      }
-    }
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
-      }
-    } else {
-      accumulator = 0;
-    }
-    renderer.draw(world.state, screen, best);
-  }
-
-  // Leaving the tab pauses a running game rather than letting puddles slide in unseen.
+  // Leaving the tab mid-run pauses the game, so the lantern never
+  // dies while nobody is looking.
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
+    if (document.hidden && state === 'playing' && !shotFrame) {
+      state = 'paused';
     }
   });
 
-  announce('Lantern Hop. Press Space or click to start. Jump the puddles, catch the stars.');
+  const input = new Input(canvas);
+  const sound = new SoundFX();
+  let state = 'menu';
+  let world = new World(makeRng(freshSeed()));
+  let bestScore = 0;
+
+  // A screenshot mode replaces the live game with a frozen frame.
+  const shot = getShotQuery();
+  let shotFrame = null;
+  if (shot) {
+    shotFrame = buildShotWorld(shot.mode, shot.seed);
+    state = shotFrame.state;
+    world = shotFrame.world;
+  }
+
+  function startRun() {
+    world = new World(makeRng(freshSeed()));
+    state = 'playing';
+    input.clearQueues();
+    sound.ensure();
+    sound.click();
+  }
+
+  function finishRun(won) {
+    bestScore = Math.max(bestScore, world.score);
+    state = won ? 'win' : 'gameover';
+    if (won) sound.win();
+    else sound.gameOver();
+  }
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    const time = now / 1000;
+
+    if (!shotFrame) {
+      if (input.consumeMute()) sound.toggleMute();
+      if (state === 'menu') {
+        if (input.consumeAny()) startRun();
+      } else if (state === 'playing') {
+        if (input.consumePause()) {
+          state = 'paused';
+          sound.click();
+        } else if (input.consumeRestart()) {
+          startRun();
+        } else {
+          world.update(dt, input, sound);
+          if (world.over) finishRun(false);
+          else if (world.won) finishRun(true);
+        }
+      } else if (state === 'paused') {
+        if (input.consumePause()) {
+          state = 'playing';
+          input.clearQueues();
+          sound.click();
+        } else if (input.consumeRestart()) {
+          startRun();
+        }
+      } else if (state === 'gameover' || state === 'win') {
+        if (input.consumeRestart() || input.consumeAny()) startRun();
+      }
+    }
+
+    // Paint: the menu has its own scene; every other state goes
+    // through the shared frame painter.
+    if (shotFrame) {
+      if (state === 'menu') drawMenu(ctx, world, shotFrame.time);
+      else drawGame(ctx, world, state, shotFrame.time);
+    } else if (state === 'menu') {
+      drawMenu(ctx, world, time);
+    } else {
+      drawGame(ctx, world, state, time);
+    }
+
+    requestAnimationFrame(frame);
+  }
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+// In a browser this module boots itself; in Node (a parse check, the
+// dossier build) importing it must not touch the document.
+if (typeof document !== 'undefined') {
+  boot();
+}

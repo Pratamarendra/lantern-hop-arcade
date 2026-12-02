@@ -1,73 +1,120 @@
-// Tiny sounds, made with the Web Audio oscillator — no audio files
-// to load, so the game stays a handful of static files. The audio
-// context is created on the first user gesture; until then every call
-// is a silent no-op, which also keeps the screenshot scenes quiet.
+// Lantern Hop — sound effects, synthesized with WebAudio.
+// No audio files: every blip is an oscillator with a short envelope,
+// built when the player first presses a key (browsers only allow audio
+// after a gesture). If WebAudio is missing, every method quietly does
+// nothing and the game stays silent instead of crashing.
 
-let context = null;
-let muted = false;
-
-function ensureContext() {
-  if (context !== null) return context;
-  try {
-    const AudioContext = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContext) return null;
-    context = new AudioContext();
-  } catch {
-    context = null;
+export class SoundFX {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.muted = false;
   }
-  return context;
-}
 
-function beep(frequency, seconds, type, volume) {
-  const audio = ensureContext();
-  if (audio === null || muted) return;
-  if (audio.state === 'suspended') audio.resume();
-  const oscillator = audio.createOscillator();
-  const gain = audio.createGain();
-  oscillator.type = type;
-  oscillator.frequency.value = frequency;
-  gain.gain.setValueAtTime(volume, audio.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + seconds);
-  oscillator.connect(gain);
-  gain.connect(audio.destination);
-  oscillator.start();
-  oscillator.stop(audio.currentTime + seconds);
-}
+  // Create (or wake) the audio context. Call from a user gesture.
+  ensure() {
+    try {
+      if (!this.ctx) {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
+        this.ctx = new AudioContext();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.22;
+        this.master.connect(this.ctx.destination);
+      }
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
+    } catch {
+      this.ctx = null;
+    }
+  }
 
-export function unlockSound() {
-  ensureContext();
-}
+  toggleMute() {
+    this.muted = !this.muted;
+    if (this.master) this.master.gain.value = this.muted ? 0 : 0.22;
+    return this.muted;
+  }
 
-export function toggleMuted() {
-  muted = !muted;
-  return muted;
-}
+  // One note: an oscillator that slides from `from` to `to` Hz over
+  // `seconds`, fading out. Type picks the timbre.
+  tone(from, to, seconds, type, volume) {
+    if (!this.ctx || !this.master || this.muted) return;
+    try {
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.setValueAtTime(Math.max(30, from), now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(30, to), now + seconds);
+      gain.gain.setValueAtTime(volume || 0.5, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(now);
+      osc.stop(now + seconds + 0.02);
+    } catch {
+      // A note that cannot play is skipped, never fatal.
+    }
+  }
 
-export function playJump() {
-  beep(420, 0.12, 'sine', 0.12);
-}
+  // A quick rising chirp for the first jump.
+  jump() {
+    this.tone(320, 640, 0.14, 'sine', 0.5);
+  }
 
-export function playStar(combo) {
-  // Higher combo, higher pitch: the streak is audible, not just visible.
-  beep(660 + Math.min(combo, 10) * 30, 0.14, 'triangle', 0.14);
-}
+  // A brighter chirp for the double jump, so the second press sounds
+  // like it did something.
+  doubleJump() {
+    this.tone(480, 920, 0.16, 'triangle', 0.45);
+  }
 
-export function playFirefly() {
-  beep(880, 0.12, 'triangle', 0.16);
-  setTimeout(() => beep(1320, 0.18, 'triangle', 0.14), 90);
-}
+  // A star's ping climbs with the combo: the hotter the streak, the
+  // higher the note, so the player hears the multiplier grow.
+  star(combo) {
+    const base = 660 + Math.min(combo, 5) * 90;
+    this.tone(base, base * 1.5, 0.12, 'sine', 0.5);
+  }
 
-export function playHit() {
-  beep(140, 0.25, 'sawtooth', 0.16);
-}
+  // A firefly sparkles: two fast notes a fifth apart.
+  firefly() {
+    this.tone(880, 1320, 0.1, 'sine', 0.4);
+    window.setTimeout(() => this.tone(1174, 1760, 0.12, 'sine', 0.35), 70);
+  }
 
-export function playLevel() {
-  beep(520, 0.1, 'sine', 0.12);
-  setTimeout(() => beep(780, 0.16, 'sine', 0.12), 100);
-}
+  // Landing in a puddle: a low thud with a splash of noise.
+  hurt() {
+    this.tone(220, 70, 0.28, 'sawtooth', 0.5);
+  }
 
-export function playWin() {
-  [523, 659, 784, 1047].forEach((frequency, index) => {
-    setTimeout(() => beep(frequency, 0.22, 'triangle', 0.15), index * 130);
-  });
+  // A new wave: a short two-note lift.
+  wave() {
+    this.tone(523, 523, 0.09, 'triangle', 0.4);
+    window.setTimeout(() => this.tone(784, 784, 0.12, 'triangle', 0.4), 90);
+  }
+
+  // Dawn breaks: a little ascending arpeggio, the run is won.
+  win() {
+    const notes = [523, 659, 784, 1046];
+    notes.forEach((freq, i) => {
+      window.setTimeout(() => this.tone(freq, freq, 0.22, 'triangle', 0.45), i * 130);
+    });
+  }
+
+  // Game over: three notes falling down the scale.
+  gameOver() {
+    const notes = [392, 311, 233];
+    notes.forEach((freq, i) => {
+      window.setTimeout(() => this.tone(freq, freq * 0.94, 0.25, 'sawtooth', 0.35), i * 160);
+    });
+  }
+
+  // A soft click for menus.
+  click() {
+    this.tone(700, 700, 0.05, 'square', 0.2);
+  }
+
+  // The splash of a near miss: a puddle the lantern just cleared.
+  // Quiet on purpose — a reward for a good jump, not a punishment.
+  splash() {
+    this.tone(500, 240, 0.1, 'sine', 0.18);
+  }
 }
